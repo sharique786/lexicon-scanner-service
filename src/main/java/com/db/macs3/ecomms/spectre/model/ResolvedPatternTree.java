@@ -147,7 +147,38 @@ public sealed interface ResolvedPatternTree {
         return new ShapeNode.AndNotShape(parseChainShape(requiredText), parseChainShape(excludedText));
     }
 
-    static ShapeNode.ChainShape parseChainShape(String text) {
+    /**
+     * Removes parentheses that wrap the ENTIRE text, e.g. {@code "(A NEAR{3} B)"} -> {@code "A NEAR{3} B"}.
+     * The Compile Service wraps the required side of an AND NOT term this way, which otherwise hides the
+     * chain's operators at paren-depth 1. Shape discovery only — leaf regex text is never taken from here.
+     */
+    static String stripEnclosingParens(String text) {
+        String t = text.trim();
+        while (t.length() >= 2 && t.charAt(0) == '(' && t.charAt(t.length() - 1) == ')') {
+            int depth = 0;
+            boolean wraps = true;
+            for (int i = 0; i < t.length(); i++) {
+                char c = t.charAt(i);
+                if (c == '(') {
+                    depth++;
+                } else if (c == ')') {
+                    depth--;
+                    if (depth == 0 && i < t.length() - 1) {
+                        wraps = false;
+                        break;
+                    }
+                }
+            }
+            if (!wraps) {
+                break;
+            }
+            t = t.substring(1, t.length() - 1).trim();
+        }
+        return t;
+    }
+
+    static ShapeNode.ChainShape parseChainShape(String rawText) {
+        String text = stripEnclosingParens(rawText);
         List<String> operators = new ArrayList<>();
         List<Integer> distances = new ArrayList<>();
 

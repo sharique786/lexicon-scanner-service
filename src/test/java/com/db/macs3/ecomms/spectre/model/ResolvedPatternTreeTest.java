@@ -57,6 +57,22 @@ class ResolvedPatternTreeTest {
     }
 
     @Test
+    @DisplayName("AND NOT whose required side is wrapped in its own outer parentheses still yields its leaves")
+    void andNot_requiredSideWrappedInParens() {
+        ResolvedPatternTree t = ResolvedPatternTree.build("t",
+                "(((?:inline|abgestimmt|Übereinstimmung|Uebereinstimmung)) NEAR{3} ((?:Bank|Finanzinstitut|Kreditinstitut)))"
+                        + " AND NOT (inline NEAR{2} DEUTSCHE BANK AG LO)",
+                List.of("(?:inline|abgestimmt|Übereinstimmung|Uebereinstimmung)", "(?:Bank|Finanzinstitut|Kreditinstitut)"),
+                List.of("inline", "DEUTSCHE BANK AG LO"));
+        AndNot an = (AndNot) t;
+        Chain req = (Chain) an.required();
+        assertThat(req.leaves()).hasSize(2);
+        assertThat(req.operators()).containsExactly("NEAR");
+        assertThat(req.distances()).containsExactly(3);
+        assertThat(((Chain) an.excluded()).leaves()).hasSize(2);
+    }
+
+    @Test
     @DisplayName("pattern count that is neither the shape's leaf count nor 1 is a structural error")
     void countMismatch_throws() {
         assertThatThrownBy(() -> ResolvedPatternTree.build("t",
