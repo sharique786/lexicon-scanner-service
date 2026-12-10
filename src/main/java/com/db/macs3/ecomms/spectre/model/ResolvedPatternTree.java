@@ -1,5 +1,7 @@
 package com.db.macs3.ecomms.spectre.model;
 
+import com.db.macs3.ecomms.spectre.util.WordBoundaries;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
@@ -262,9 +264,14 @@ public sealed interface ResolvedPatternTree {
                 + "shape implies " + shape.leafCount() + " leaf(s) (expected that many, or exactly one).");
     }
 
+    /**
+     * Every {@code \b} the Compile Service emitted is evaluated under the platform word rule
+     * ({@link WordBoundaries#forJava}): Java's own {@code \b} under {@code UNICODE_CHARACTER_CLASS} treats
+     * {@code 用}/{@code が}/{@code 을} as letters, so {@code \bWhatsApp\b} would miss "用WhatsApp聊".
+     */
     private static Pattern compileLeaf(String termId, String regex) {
         try {
-            return Pattern.compile(regex, JAVA_LEAF_FLAGS);
+            return Pattern.compile(WordBoundaries.forJava(regex), JAVA_LEAF_FLAGS);
         } catch (PatternSyntaxException e) {
             throw new TermMetadataParseException(
                     "Term '" + termId + "': pattern is not valid for Java regex evaluation: " + e.getDescription());

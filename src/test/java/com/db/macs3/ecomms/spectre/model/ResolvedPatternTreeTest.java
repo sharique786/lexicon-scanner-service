@@ -46,6 +46,96 @@ class ResolvedPatternTreeTest {
     }
 
     @Test
+    @DisplayName("\\b is Unicode-aware here: an ASCII word never matches inside an accented word")
+    void wordBoundary_treatsAccentedLettersAsLetters() {
+        // Hyperscan's \b is ASCII-only (it would match "ber" inside "über"); Natural Language terms here are
+        // evaluated in Java with UNICODE_CHARACTER_CLASS, so the Compile Service's \b is a real word boundary.
+        Chain c = (Chain) ResolvedPatternTree.build("t", "\\bber\\b", List.of("\\bber\\b"), null);
+        assertThat(matcher.findChainMatches(c, "das ist drüber")).isEmpty();
+        assertThat(matcher.findChainMatches(c, "aber ber ok"))
+                .extracting(ResolvedPatternMatcher.TextSpan::matchedText)
+                .containsExactly("ber");
+
+        Chain rio = (Chain) ResolvedPatternTree.build("t", "\\brio\\b", List.of("\\brio\\b"), null);
+        assertThat(matcher.findChainMatches(rio, "o usuário")).isEmpty();
+    }
+
+    private Chain single(String leaf) {
+        return (Chain) ResolvedPatternTree.build("t", leaf, List.of(leaf), null);
+    }
+
+    @Test
+    @DisplayName("an English word glued to CJK/Kana/Hangul text is a whole word (platform word rule, not Java's \\b)")
+    void wordBoundary_otherScriptsEndAWord() {
+        assertThat(matcher.findChainMatches(single("(?:\\bWhatsApp\\b|微信)"), "用WhatsApp聊")).hasSize(1);
+        assertThat(matcher.findChainMatches(single("(?:\\bWhatsApp\\b|微信)"), "WhatsApps")).isEmpty();
+        assertThat(matcher.findChainMatches(single("(?:株価|\\bstock\\b)"), "stockが上昇")).hasSize(1);
+        assertThat(matcher.findChainMatches(single("(?:주식|\\bstock\\b)"), "stock을 샀다")).hasSize(1);
+        assertThat(matcher.findChainMatches(single("\\bA股"), "买A股票")).hasSize(1);
+        assertThat(matcher.findChainMatches(single("\\bber\\b"), "中ber文")).hasSize(1);
+        assertThat(matcher.findChainMatches(single("\\bhello\\b"), "helloпривет")).isEmpty();
+        assertThat(matcher.findChainMatches(single("(?:\\bprice\\b[\\s\\S]*操纵|操纵[\\s\\S]*\\bprice\\b)"), "price被操纵"))
+                .hasSize(1);
+    }
+
+    @Test
+    @DisplayName("mixed-script proximity: a spaced NEAR across scripts hits, a glued-word false positive does not")
+    void mixedScriptProximity() {
+        Chain c = (Chain) ResolvedPatternTree.build("t",
+                "((?:价格|\\bprice\\b)) NEAR{2} ((?:操纵|\\bmanipulation\\b))",
+                List.of("(?:价格|\\bprice\\b)", "(?:操纵|\\bmanipulation\\b)"), null);
+        assertThat(matcher.findChainMatches(c, "the price 被 manipulation")).hasSize(1);
+        assertThat(matcher.findChainMatches(c, "价格 操纵")).hasSize(1);
+        assertThat(matcher.findChainMatches(c, "priceless manipulation")).isEmpty();
+        Chain g = (Chain) ResolvedPatternTree.build("t", "\\bGespräch\\b NEAR{2} \\bWA\\b",
+                List.of("\\bGespräch\\b", "\\bWA\\b"), null);
+        assertThat(matcher.findChainMatches(g, "das Gespräch auf WA")).hasSize(1);
+        assertThat(matcher.findChainMatches(g, "das Gespräch auf WAs")).isEmpty();
+    }
+
+    private Chain two(String left, String operator, int distance, String right) {
+        return (Chain) ResolvedPatternTree.build("t", left + " " + operator + "{" + distance + "} " + right,
+                List.of(left, right), null);
+    }
+
+    @Test
+    @DisplayName("CJK proximity with no spaces: each CJK character is one word")
+    void cjkProximity_countsCharacters() {
+        Chain near = two("(?:价格|\\bprice\\b)", "NEAR", 2, "(?:操纵|\\bmanipulation\\b)");
+        assertThat(matcher.findChainMatches(near, "价格操纵"))
+                .extracting(ResolvedPatternMatcher.TextSpan::matchedText).containsExactly("价格操纵");
+        assertThat(matcher.findChainMatches(near, "这个price被manipulation了"))
+                .extracting(ResolvedPatternMatcher.TextSpan::matchedText).containsExactly("price被manipulation");
+        assertThat(matcher.findChainMatches(near, "操纵了价格")).hasSize(1);          // NEAR: either order
+        assertThat(matcher.findChainMatches(near, "价格一二三操纵")).isEmpty();        // 3 characters between > 2
+
+        // a two-character leaf right next to another: gap 0, its own second character is not counted as gap
+        assertThat(matcher.findChainMatches(two("价格", "FOLLOWEDBY", 0, "操纵"), "价格操纵")).hasSize(1);
+        assertThat(matcher.findChainMatches(two("价格", "FOLLOWEDBY", 0, "操纵"), "操纵价格")).isEmpty();
+
+        assertThat(matcher.findChainMatches(two("\\bGespräch\\b", "NEAR", 2, "\\bWA\\b"), "Gespräch用WA")).hasSize(1);
+        assertThat(matcher.findChainMatches(two("주식", "FOLLOWEDBY", 1, "조작"), "주식을조작")).hasSize(1);
+        assertThat(matcher.findChainMatches(two("株価", "NEAR", 1, "操作"), "株価の操作")).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("a supplementary-plane CJK character counts as one word, not two")
+    void cjkProximity_supplementaryCharacter() {
+        // U+20BB7 is one character (a surrogate pair in Java)
+        assertThat(matcher.findChainMatches(two("价格", "FOLLOWEDBY", 1, "操纵"), "价格𠮷操纵")).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("multi-word Latin leaves: the gap is end-of-first to start-of-second, never a leaf's own words")
+    void multiWordLeaf_ownWordsAreNotGap() {
+        Chain c = two("\\bmouth shut\\b", "FOLLOWEDBY", 0, "\\bnow\\b");
+        assertThat(matcher.findChainMatches(c, "keep your mouth shut now")).hasSize(1);
+        Chain reverse = two("\\bnow\\b", "NEAR", 0, "\\bmouth shut\\b");
+        assertThat(matcher.findChainMatches(reverse, "now mouth shut")).hasSize(1);
+        assertThat(matcher.findChainMatches(reverse, "now keep mouth shut")).isEmpty();
+    }
+
+    @Test
     @DisplayName("AND NOT: required decomposed (2 leaves) + excluded a single pattern - sides resolved independently")
     void andNot_sidesResolvedIndependently() {
         ResolvedPatternTree t = ResolvedPatternTree.build("t",

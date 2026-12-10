@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * Evaluates a {@link ResolvedPatternTree} against real message text using
@@ -23,9 +24,9 @@ import java.util.regex.Pattern;
  * <h2>Ported from {@code lexicon-scan-engine}'s {@code ResolvedPatternAreaEvaluator}</h2>
  * <p>Same word-span/backtracking algorithm (leaves are matched via
  * {@code Matcher.find()} against the real text, occurrences mapped to word
- * indices via {@code \S+} word spans, NEAR allows either direction while
- * FOLLOWEDBY requires strictly increasing indices, gap = whole words
- * strictly between two chosen indices), adapted from "per scanned area" (the
+ * indices — {@code \S+} runs, but one word per CJK character, see {@link #wordStarts} — NEAR allows either
+ * direction while FOLLOWEDBY requires order, gap = whole words strictly between the two occurrences, see
+ * {@link #canExtend}), adapted from "per scanned area" (the
  * Scan Engine may have a subject/body/attachment split) to this project's
  * single-message-at-a-time model — every call here evaluates ONE message's
  * stripped text, never merged across messages. Enumerates EVERY satisfying
@@ -94,7 +95,7 @@ public class ResolvedPatternMatcher {
         if (text == null || text.isBlank()) {
             return List.of();
         }
-        List<int[]> words = wordSpans(text);
+        int[] words = wordStarts(text);
         List<List<LeafOccurrence>> occurrencesPerLeaf = new ArrayList<>(chain.leaves().size());
         for (Pattern leaf : chain.leaves()) {
             List<LeafOccurrence> occurrences = findOccurrences(leaf, text, words);
@@ -140,9 +141,7 @@ public class ResolvedPatternMatcher {
             }
             String operator = operators.get(leafIndex - 1);
             int maxGap = distances.get(leafIndex - 1);
-            boolean directionOk = "NEAR".equals(operator) || candidate.endWordIndex() > previous.endWordIndex();
-            int gap = Math.abs(candidate.endWordIndex() - previous.endWordIndex()) - 1;
-            if (directionOk && gap >= 0 && gap <= maxGap) {
+            if (canExtend(operator, maxGap, previous, candidate)) {
                 backtrack(occurrencesPerLeaf, operators, distances, leafIndex + 1, candidate, chosen,
                         text, collected, visits);
             }
@@ -150,18 +149,40 @@ public class ResolvedPatternMatcher {
     }
 
     /**
-     * Every occurrence of {@code leaf} in {@code text}, carrying both its
-     * full character span and the word index its END falls in (for the same
-     * gap-counting definition {@code NEAR{n}}/{@code FOLLOWEDBY{n}} use
-     * elsewhere on this platform).
+     * True iff {@code candidate} legally continues the chain after {@code previous}: NEAR in either direction,
+     * FOLLOWEDBY only forward, with at most {@code maxGap} whole words strictly between them.
+     *
+     * <p>The gap runs from the END word of whichever occurrence comes first to the START word of the one that
+     * comes second (ported from the Scan Engine's {@code ResolvedPatternAreaEvaluator.canExtend}). Measuring
+     * END-to-END instead counted a multi-word leaf's own words as gap — {@code "mouth shut"}, and, now that each
+     * CJK character is a word, every multi-character CJK leaf such as {@code 操纵}. Overlapping occurrences
+     * are rejected.
      */
-    private List<LeafOccurrence> findOccurrences(Pattern leaf, String text, List<int[]> words) {
+    static boolean canExtend(String operator, int maxGap, LeafOccurrence previous, LeafOccurrence candidate) {
+        boolean previousFirst = previous.endWordIndex() < candidate.startWordIndex();
+        boolean candidateFirst = candidate.endWordIndex() < previous.startWordIndex();
+        if (!previousFirst && !candidateFirst) {
+            return false; // overlapping occurrences — not a valid two-leaf gap
+        }
+        int gap = previousFirst
+                ? candidate.startWordIndex() - previous.endWordIndex() - 1
+                : previous.startWordIndex() - candidate.endWordIndex() - 1;
+        boolean directionOk = "NEAR".equals(operator) || previousFirst;
+        return directionOk && gap >= 0 && gap <= maxGap;
+    }
+
+    /**
+     * Every occurrence of {@code leaf} in {@code text}, carrying its full character span and the word indices its
+     * START and END fall in — see {@link #canExtend} for why both are needed.
+     */
+    private List<LeafOccurrence> findOccurrences(Pattern leaf, String text, int[] wordStarts) {
         List<LeafOccurrence> occurrences = new ArrayList<>();
         Matcher m = leaf.matcher(text);
         while (m.find()) {
-            int endWordIndex = wordIndexAtOrBefore(words, m.end());
-            if (endWordIndex >= 0) {
-                occurrences.add(new LeafOccurrence(m.start(), m.end(), endWordIndex));
+            int startWordIndex = wordIndexAtOrBefore(wordStarts, m.start() + 1);
+            int endWordIndex = wordIndexAtOrBefore(wordStarts, m.end());
+            if (startWordIndex >= 0 && endWordIndex >= 0) {
+                occurrences.add(new LeafOccurrence(m.start(), m.end(), startWordIndex, endWordIndex));
             }
             if (m.end() == m.start()) {
                 break; // guard against a zero-width match looping forever
@@ -170,23 +191,82 @@ public class ResolvedPatternMatcher {
         return occurrences;
     }
 
-    private List<int[]> wordSpans(String text) {
-        List<int[]> spans = new ArrayList<>();
-        Matcher m = Pattern.compile("\\S+").matcher(text);
-        while (m.find()) {
-            spans.add(new int[] {m.start(), m.end()});
+    /**
+     * Start offsets of the "words" proximity distance is counted in: a maximal run of non-whitespace, non-CJK code
+     * points is ONE word (what {@code \S+} gives), but every Han/Hiragana/Katakana/Hangul code point is its OWN
+     * word, one character wide — those scripts have no spaces between words, so a whole CJK sentence would
+     * otherwise be one token and {@code 价格操纵} could never satisfy {@code 价格 NEAR{2} 操纵}. So
+     * {@code NEAR{n}}/{@code FOLLOWEDBY{n}} count CJK CHARACTERS between two matches. Iterates by code point, so a
+     * supplementary-plane CJK character counts once. Ported from the Scan Engine's
+     * {@code ResolvedPatternAreaEvaluator.wordStarts}; keep the two in step.
+     */
+    static int[] wordStarts(String text) {
+        IntStream.Builder starts = IntStream.builder();
+        CharKind previous = CharKind.WHITESPACE;
+        for (int index = 0; index < text.length(); ) {
+            int codePoint = text.codePointAt(index);
+            CharKind current = CharKind.of(codePoint);
+            if (current.startsWordAfter(previous)) {
+                starts.add(index);
+            }
+            previous = current;
+            index += Character.charCount(codePoint);
         }
-        return spans;
+        return starts.build().toArray();
     }
 
-    private int wordIndexAtOrBefore(List<int[]> words, int charOffset) {
-        for (int i = words.size() - 1; i >= 0; i--) {
-            if (words.get(i)[0] < charOffset) {
-                return i;
+    /** How one code point takes part in word segmentation — see {@link #wordStarts}. */
+    private enum CharKind {
+        /** Separates words; never part of one. */
+        WHITESPACE,
+        /** A word on its own, one character wide; also ends any open run before it. */
+        CJK,
+        /** Part of a whitespace-delimited run; only the first of a run starts a word. */
+        OTHER;
+
+        static CharKind of(int codePoint) {
+            if (Character.isWhitespace(codePoint)) {
+                return WHITESPACE;
+            }
+            return isCjkCodePoint(codePoint) ? CJK : OTHER;
+        }
+
+        boolean startsWordAfter(CharKind previous) {
+            return this == CJK || (this == OTHER && previous != OTHER);
+        }
+    }
+
+    /** Han (Chinese, Japanese Kanji), Hiragana, Katakana and Hangul: the scripts counted per character. */
+    private static boolean isCjkCodePoint(int codePoint) {
+        if (codePoint < 0x1100) {
+            return false; // no Han/Kana/Hangul block starts below U+1100 — skip the script lookup
+        }
+        Character.UnicodeScript script = Character.UnicodeScript.of(codePoint);
+        return script == Character.UnicodeScript.HAN
+                || script == Character.UnicodeScript.HIRAGANA
+                || script == Character.UnicodeScript.KATAKANA
+                || script == Character.UnicodeScript.HANGUL;
+    }
+
+    /**
+     * Index of the LAST word whose start is {@code < charOffset}, or -1. Binary search: a CJK text has about one
+     * word per character, so a linear scan per occurrence would be O(text length).
+     */
+    private static int wordIndexAtOrBefore(int[] wordStarts, int charOffset) {
+        int low = 0;
+        int high = wordStarts.length - 1;
+        int result = -1;
+        while (low <= high) {
+            int mid = (low + high) >>> 1;
+            if (wordStarts[mid] < charOffset) {
+                result = mid;
+                low = mid + 1;
+            } else {
+                high = mid - 1;
             }
         }
-        return -1;
+        return result;
     }
 
-    private record LeafOccurrence(int startChar, int endChar, int endWordIndex) {}
+    record LeafOccurrence(int startChar, int endChar, int startWordIndex, int endWordIndex) {}
 }
