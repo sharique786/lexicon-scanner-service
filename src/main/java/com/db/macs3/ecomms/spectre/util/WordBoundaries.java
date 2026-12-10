@@ -1,5 +1,8 @@
 package com.db.macs3.ecomms.spectre.util;
 
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
 /**
  * How a Java-regex check must evaluate the {@code \b} the Lexicon Compile Service emits.
  *
@@ -36,48 +39,18 @@ public final class WordBoundaries {
         if (pattern == null || !pattern.contains("\\b")) {
             return pattern;
         }
-        StringBuilder out = new StringBuilder(pattern.length() + 128);
-        boolean inClass = false;
-        int n = pattern.length();
-        for (int i = 0; i < n; i++) {
-            char c = pattern.charAt(i);
-            if (c == '\\' && i + 1 < n) {
-                char next = pattern.charAt(i + 1);
-                if (next == 'Q') {
-                    int end = pattern.indexOf("\\E", i + 2);
-                    int stop = end < 0 ? n : end + 2;
-                    out.append(pattern, i, stop);
-                    i = stop - 1;
-                    continue;
-                }
-                if (next == 'b' && !inClass) {
-                    out.append(BOUNDARY);
-                } else {
-                    out.append(c).append(next);
-                }
-                i++;
-                continue;
-            }
-            if (inClass) {
-                if (c == ']') {
-                    inClass = false;
-                }
-            } else if (c == '[') {
-                inClass = true;
-                out.append(c);
-                // a ']' right after '[' or '[^' is a literal member, not the end of the class
-                if (i + 1 < n && pattern.charAt(i + 1) == '^') {
-                    out.append('^');
-                    i++;
-                }
-                if (i + 1 < n && pattern.charAt(i + 1) == ']') {
-                    out.append(']');
-                    i++;
-                }
-                continue;
-            }
-            out.append(c);
-        }
-        return out.toString();
+        return TOKEN.matcher(pattern).replaceAll(token ->
+                Matcher.quoteReplacement(token.group().equals("\\b") ? BOUNDARY : token.group()));
     }
+
+    /**
+     * One token of a Java regex, so that only a top-level {@code \b} is ever seen on its own: a
+     * {@code \Q...\E} literal (to the end if unclosed), a whole character class (a {@code ]} right after
+     * {@code [} or {@code [^} is a member; to the end if unclosed), any other escape, or one character.
+     */
+    private static final Pattern TOKEN = Pattern.compile(
+            "\\\\Q[\\s\\S]*?(?:\\\\E|\\z)"
+                    + "|\\[\\^?]?(?:\\\\[\\s\\S]|[^\\]\\\\])*(?:]|\\z)"
+                    + "|\\\\[\\s\\S]"
+                    + "|[\\s\\S]");
 }
