@@ -31,6 +31,26 @@ class ResolvedPatternTreeTest {
     }
 
     @Test
+    @DisplayName("PASS result with resolvedPatterns null (Regex-type shape) - one plain leaf, no operators")
+    void nullResolvedPatterns_singlePattern_isPlainLeaf() {
+        Chain c = (Chain) ResolvedPatternTree.build("t", null, List.of("(?:pump|dump)"), null);
+        assertThat(c.leaves()).hasSize(1);
+        assertThat(c.operators()).isEmpty();
+        assertThat(matcher.findChainMatches(c, "a pump and a dump"))
+                .extracting(ResolvedPatternMatcher.TextSpan::matchedText)
+                .containsExactly("pump", "dump");
+    }
+
+    @Test
+    @DisplayName("resolvedPatterns null with several patterns or an exclusion is still a structural error")
+    void nullResolvedPatterns_ambiguous_throws() {
+        assertThatThrownBy(() -> ResolvedPatternTree.build("t", null, List.of("a", "b"), null))
+                .isInstanceOf(TermMetadataParseException.class);
+        assertThatThrownBy(() -> ResolvedPatternTree.build("t", "  ", List.of("a"), List.of("b")))
+                .isInstanceOf(TermMetadataParseException.class);
+    }
+
+    @Test
     @DisplayName("ONE self-contained pattern with an embedded gap, although resolvedPatterns shows FOLLOWEDBY - single leaf")
     void singleSelfContainedPattern_collapsesToOneLeaf() {
         String embedded = "\\bbash\\b(?:\\s+\\S+){0,2}\\s+\\bfuck\\b";

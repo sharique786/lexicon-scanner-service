@@ -164,6 +164,9 @@ public class LexiconCompileClient {
             };
             bodyBuilder.part("file", fileResource);
             bodyBuilder.part("ruleName", effectiveRule);
+            // The Compile Service reads every CSV row as this type and defaults to Natural Language when
+            // the field is missing. Sent explicitly so the intent never depends on that default.
+            bodyBuilder.part("requestType", CompileServiceRequest.TERM_TYPE_NATURAL_LANGUAGE);
         } catch (IOException e) {
             throw new LexiconCompileException("Failed to read uploaded CSV file: " + e.getMessage(), e);
         }

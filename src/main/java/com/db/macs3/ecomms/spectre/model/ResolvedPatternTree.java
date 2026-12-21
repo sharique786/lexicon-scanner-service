@@ -101,11 +101,18 @@ public sealed interface ResolvedPatternTree {
             throw new TermMetadataParseException(
                     "Term '" + termId + "' has a resolvedPatterns value but no regexPattern to evaluate.");
         }
-        if (resolvedPatterns == null || resolvedPatterns.isBlank()) {
-            throw new TermMetadataParseException(
-                    "Term '" + termId + "' has regexPattern but no resolvedPatterns value to parse.");
-        }
         boolean hasExclusion = exclusionRegex != null && !exclusionRegex.isEmpty();
+        if (resolvedPatterns == null || resolvedPatterns.isBlank()) {
+            // A PASS result with no structure to parse (the shape the Compile Service returns for a Regex
+            // term: one pattern, resolvedPatterns null, no exclusion) is a plain single-pattern term.
+            if (regexPattern.size() == 1 && !hasExclusion) {
+                return new Chain(List.of(compileLeaf(termId, regexPattern.get(0))), List.of(), List.of());
+            }
+            throw new TermMetadataParseException(
+                    "Term '" + termId + "' has " + regexPattern.size() + " regexPattern(s)"
+                    + (hasExclusion ? " and an exclusionRegex" : "")
+                    + " but no resolvedPatterns value to parse.");
+        }
         ShapeNode shape = parseShape(termId, resolvedPatterns.trim());
 
         if (shape instanceof ShapeNode.AndNotShape andNot) {

@@ -184,6 +184,10 @@ class LexiconCompileClientTest {
     void compileCsv_success_returnsResponse() {
         mockServer.expect(requestTo(COMPILE_CSV_URL))
                   .andExpect(method(HttpMethod.POST))
+                  .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.content()
+                          .string(org.hamcrest.Matchers.allOf(
+                                  org.hamcrest.Matchers.containsString("name=\"requestType\""),
+                                  org.hamcrest.Matchers.containsString("Natural Language"))))
                   .andRespond(withSuccess(successBody(), MediaType.APPLICATION_JSON));
 
         MultipartFile csv = new MockMultipartFile(

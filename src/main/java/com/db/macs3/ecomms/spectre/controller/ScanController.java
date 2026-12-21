@@ -127,27 +127,27 @@ public class ScanController {
                 inputMode, resolvedTermType, messageMode, disclaimerInputMode);
 
         // ── Validate + resolve terms ──────────────────────────────────────────
-        if ("CSV".equalsIgnoreCase(inputMode) && csvFile == null) {
+        // Identical for every request type: the term descriptions are extracted
+        // (from the typed text or the uploaded CSV) and validated BEFORE the
+        // request type decides how they are compiled.
+        boolean csvInput = "CSV".equalsIgnoreCase(inputMode);
+        if (csvInput && csvFile == null) {
             return badRequest("Please upload a CSV file, or switch to \"Type Terms\" and enter at least one term.");
         }
-        if ("CSV".equalsIgnoreCase(inputMode) && csvFile.getSize() == 0) {
+        if (csvInput && csvFile.getSize() == 0) {
             return badRequest("The uploaded CSV file is empty. Please upload a CSV containing at least one lexicon term.");
         }
-        if (!"CSV".equalsIgnoreCase(inputMode) && (terms == null || terms.isBlank())) {
+        if (!csvInput && (terms == null || terms.isBlank())) {
             return badRequest("Please enter at least one lexicon term, or switch to \"Upload CSV\".");
         }
 
-        TermSource termSource = resolveTermSource(inputMode, resolvedTermType, terms, csvFile);
-
-        if (termSource instanceof TermSource.TextTerms text) {
-            if (text.descriptions().isEmpty()) {
-                return badRequest("No lexicon terms provided. Enter at least one term or upload a non-empty CSV.");
-            }
-            if (text.descriptions().size() > props.getScanner().getMaxTerms()) {
-                return badRequest("Too many terms: " + text.descriptions().size()
-                        + " exceeds the limit of " + props.getScanner().getMaxTerms() + ".");
-            }
+        List<String> termDescriptions = csvInput ? csvParser.parseTermDescriptions(csvFile) : splitLines(terms);
+        String termError = validateTermDescriptions(termDescriptions, csvInput);
+        if (termError != null) {
+            return badRequest(termError);
         }
+
+        TermSource termSource = resolveTermSource(csvInput, resolvedTermType, termDescriptions, csvFile);
 
         // ── Validate + resolve message(s) ───────────────────────────────────────
         MessageSourceResolution messageResolution = resolveMessageSource(messageMode, messageText, messageFiles);
@@ -192,9 +192,13 @@ public class ScanController {
         log.info("POST /api/scan/json: inputMode={}, termType={}, messageMode={}",
                 request.inputMode(), resolvedTermType, request.messageMode());
 
-        List<String> termList = resolveTermsFromJson(request);
-        if (termList.isEmpty()) {
-            return badRequest("No lexicon terms provided in the JSON request body.");
+        boolean csvInput = "CSV".equalsIgnoreCase(request.inputMode()) && request.csvContent() != null;
+        List<String> termList = csvInput
+                ? csvParser.parseTermDescriptionsFromText(request.csvContent())
+                : splitLines(request.terms());
+        String termError = validateTermDescriptions(termList, csvInput);
+        if (termError != null) {
+            return badRequest(termError);
         }
 
         String message = "FILE".equalsIgnoreCase(request.messageMode())
@@ -230,16 +234,36 @@ public class ScanController {
 
     // ── Term resolution helpers ──────────────────────────────────────────────────
 
-    private TermSource resolveTermSource(String inputMode, TermType termType,
-                                          String terms, MultipartFile csvFile) {
-        if ("CSV".equalsIgnoreCase(inputMode)) {
-            if (termType == TermType.REGEX) {
-                List<String> parsed = csvParser.parseTermDescriptions(csvFile);
-                return new TermSource.TextTerms(parsed);
-            }
+    /**
+     * Shared lexicon-term validation, applied identically to every request
+     * type ({@code NATURAL_LANGUAGE} and {@code REGEX}) and both endpoints.
+     *
+     * @return the error message, or {@code null} when the terms are valid
+     */
+    private String validateTermDescriptions(List<String> descriptions, boolean fromCsv) {
+        if (descriptions.isEmpty()) {
+            return fromCsv
+                    ? "The uploaded CSV file does not contain any valid lexicon terms."
+                    : "No lexicon terms provided. Enter at least one term or upload a non-empty CSV.";
+        }
+        int maxTerms = props.getScanner().getMaxTerms();
+        if (descriptions.size() > maxTerms) {
+            return "Too many terms: " + descriptions.size() + " exceeds the limit of " + maxTerms + ".";
+        }
+        return null;
+    }
+
+    /**
+     * Chooses how already-validated terms reach the orchestrator. Only a
+     * Natural Language CSV is forwarded as the raw file, so the Compile
+     * Service keeps the CSV's own term IDs; everything else is passed as text.
+     */
+    private TermSource resolveTermSource(boolean csvInput, TermType termType,
+                                          List<String> descriptions, MultipartFile csvFile) {
+        if (csvInput && termType == TermType.NATURAL_LANGUAGE) {
             return new TermSource.CsvFile(csvFile);
         }
-        return new TermSource.TextTerms(splitLines(terms));
+        return new TermSource.TextTerms(descriptions);
     }
 
     private List<String> splitLines(String text) {
@@ -250,13 +274,6 @@ public class ScanController {
                 .map(String::strip)
                 .filter(s -> !s.isBlank() && !s.startsWith("#"))
                 .collect(Collectors.toList());
-    }
-
-    private List<String> resolveTermsFromJson(ScanApiRequest request) {
-        if ("CSV".equalsIgnoreCase(request.inputMode()) && request.csvContent() != null) {
-            return csvParser.parseTermDescriptionsFromText(request.csvContent());
-        }
-        return splitLines(request.terms());
     }
 
     // ── Message resolution + validation ──────────────────────────────────────────

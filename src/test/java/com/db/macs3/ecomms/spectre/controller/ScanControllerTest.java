@@ -121,12 +121,13 @@ class ScanControllerTest {
     // ── POST /api/scan (multipart) — CSV routing by term type ──────────────────
 
     @Test
-    @DisplayName("POST /api/scan CSV + NATURAL_LANGUAGE forwards the raw file (CsvFile source), never parses locally")
+    @DisplayName("POST /api/scan CSV + NATURAL_LANGUAGE validates locally, then forwards the raw file (CsvFile source)")
     void scanMultipart_csvNaturalLanguage_forwardsRawFile() throws Exception {
         String csvContent = "term_id,term_description\nt::1,pump OR dump\n";
         MockMultipartFile csvFile = new MockMultipartFile("csvFile", "terms.csv",
                 "text/csv", csvContent.getBytes(StandardCharsets.UTF_8));
 
+        when(csvParser.parseTermDescriptions(any())).thenReturn(List.of("pump OR dump"));
         when(orchestrator.scan(any(TermType.class), any(TermSource.class), any(MessageSource.class), any(DisclaimerSource.class), any()))
                 .thenReturn(successResponse(1, 0));
 
@@ -141,7 +142,47 @@ class ScanControllerTest {
         verify(orchestrator).scan(eq(TermType.NATURAL_LANGUAGE),
                 org.mockito.ArgumentMatchers.argThat(src -> src instanceof TermSource.CsvFile),
                 any(MessageSource.class), any(DisclaimerSource.class), any());
-        verify(csvParser, org.mockito.Mockito.never()).parseTermDescriptions(any());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest(name = "termType={0}")
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"NATURAL_LANGUAGE", "REGEX"})
+    @DisplayName("CSV with no valid terms is rejected up front, identically for both request types")
+    void scanMultipart_csvWithNoTerms_rejectedForBothTypes(String termType) throws Exception {
+        MockMultipartFile csvFile = new MockMultipartFile("csvFile", "terms.csv",
+                "text/csv", "term_id,term_description\n".getBytes(StandardCharsets.UTF_8));
+        when(csvParser.parseTermDescriptions(any())).thenReturn(List.of());
+
+        mvc.perform(multipart("/api/scan")
+                .file(csvFile)
+                .param("inputMode", "CSV")
+                .param("termType", termType)
+                .param("messageMode", "TEXT")
+                .param("messageText", "some message"))
+           .andExpect(status().isBadRequest())
+           .andExpect(jsonPath("$.errorMessage").value("The uploaded CSV file does not contain any valid lexicon terms."));
+
+        verify(orchestrator, org.mockito.Mockito.never()).scan(any(), any(), any(), any(), any());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest(name = "termType={0}")
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"NATURAL_LANGUAGE", "REGEX"})
+    @DisplayName("CSV exceeding the max-terms limit is rejected up front, identically for both request types")
+    void scanMultipart_csvTooManyTerms_rejectedForBothTypes(String termType) throws Exception {
+        MockMultipartFile csvFile = new MockMultipartFile("csvFile", "terms.csv",
+                "text/csv", "t::1,x\n".getBytes(StandardCharsets.UTF_8));
+        List<String> tooMany = java.util.stream.IntStream.range(0, 10_000).mapToObj(i -> "term" + i).toList();
+        when(csvParser.parseTermDescriptions(any())).thenReturn(tooMany);
+
+        mvc.perform(multipart("/api/scan")
+                .file(csvFile)
+                .param("inputMode", "CSV")
+                .param("termType", termType)
+                .param("messageMode", "TEXT")
+                .param("messageText", "some message"))
+           .andExpect(status().isBadRequest())
+           .andExpect(jsonPath("$.errorMessage").value(org.hamcrest.Matchers.startsWith("Too many terms")));
+
+        verify(orchestrator, org.mockito.Mockito.never()).scan(any(), any(), any(), any(), any());
     }
 
     @Test
