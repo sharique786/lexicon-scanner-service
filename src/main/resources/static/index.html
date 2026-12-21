@@ -111,6 +111,33 @@ body{font-family:'Segoe UI',Arial,sans-serif;background:var(--lbg);color:var(--l
 .lemp{text-align:center;padding:40px 20px;color:var(--lm);}
 .lemp .ei{font-size:40px;display:block;margin-bottom:12px;}
 .hidden{display:none!important;}
+.lai{background:var(--lsf);border:1px solid #c5cae9;border-radius:var(--lr);margin-bottom:24px;box-shadow:var(--lsh);overflow:hidden;}
+.laih{padding:12px 20px;background:#eef0fb;border-bottom:1px solid #c5cae9;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;}
+.laih h3{font-size:14px;font-weight:600;color:#283593;display:flex;align-items:center;gap:8px;}
+.laih h3::before{content:"✨";}
+.laim{font-size:11px;color:var(--lm);}
+.laib{padding:16px 20px;}
+.laisum{font-size:14px;color:var(--lt);margin-bottom:14px;}
+.laigrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;margin-bottom:12px;}
+.laic{border:1px solid var(--lb);border-radius:8px;padding:12px 14px;font-size:13px;display:flex;flex-direction:column;gap:8px;}
+.laio{font-family:'Consolas','Courier New',monospace;font-size:12px;color:var(--lm);text-decoration:line-through;word-break:break-word;}
+.laio.new{text-decoration:none;font-style:italic;font-family:inherit;}
+.lais{font-family:'Consolas','Courier New',monospace;font-size:13px;background:#f1f5f9;border-left:3px solid #3949ab;padding:6px 8px;border-radius:4px;word-break:break-word;color:var(--lt);}
+.lair{color:var(--lt);}
+.laif{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:auto;}
+.laiv{font-size:11px;font-weight:600;padding:2px 9px;border-radius:12px;}
+.laiv.PASS{background:#c8e6c9;color:#1b5e20;}
+.laiv.FAILED{background:#ffcdd2;color:#b71c1c;}
+.laiv.NOT_VERIFIED{background:#eceff1;color:#546e7a;}
+.laibtn{font-size:12px;padding:4px 10px;border:1px solid var(--lb);background:#fff;border-radius:5px;cursor:pointer;color:var(--lt);}
+.laibtn:hover:not(:disabled){background:var(--lbg);}
+.laibtn:disabled{opacity:.5;cursor:not-allowed;}
+.laitips{font-size:13px;color:var(--lt);padding-left:18px;margin-bottom:10px;}
+.laitips li{margin-bottom:3px;}
+.laid{font-size:11px;color:var(--lm);border-top:1px solid var(--lb);padding-top:8px;}
+.laidemo{font-size:11px;font-weight:700;letter-spacing:.05em;background:#fff3e0;color:#e65100;border:1px solid #ffcc80;border-radius:10px;padding:1px 8px;}
+.laiload{display:flex;align-items:center;gap:10px;color:var(--lm);font-size:13px;}
+.laiload .lspin{border-color:rgba(57,73,171,.25);border-top-color:#3949ab;}
 </style>
 </head>
 <body>
@@ -215,6 +242,14 @@ body{font-family:'Segoe UI',Arial,sans-serif;background:var(--lbg);color:var(--l
     <span class="lst dr" id="rd"></span>
   </div>
   <div id="wb" class="lban wrn hidden"><span>&#9888;</span><span id="wt"></span></div>
+  <section id="aip" class="lai hidden" aria-live="polite">
+    <div class="laih">
+      <h3>AI suggestions <span class="laidemo hidden" id="aidemo" title="Sample output generated locally, no Gemini call was made">DEMO</span></h3>
+      <span class="laim" id="aimodel"></span>
+      <button class="laibtn" id="airefresh" onclick="requestAdvice(lastScanResponse)">Refresh</button>
+    </div>
+    <div class="laib" id="aibody"></div>
+  </section>
   <div id="messages"></div>
 </div>
 </div>
@@ -310,6 +345,7 @@ async function runScan(){
     document.getElementById('res').classList.remove('hidden');
     document.getElementById('rbtn').classList.remove('hidden');
     document.getElementById('res').scrollIntoView({behavior:'smooth'});
+    requestAdvice(d);
   }catch(e){sb2('Network error: '+e.message,'err');}
   finally{btn.disabled=!validateForm();lbl.textContent='Run Scan';sp.classList.add('hidden');}
 }
@@ -417,6 +453,97 @@ function downloadReport(){
   URL.revokeObjectURL(url);
 }
 
+// ── AI suggestions (Gemini) ─────────────────────────────────────────────────
+// Only terms and their outcomes are sent; message text never leaves the page for the AI call.
+let aiEnabled=false,aiSeq=0,aiSuggestions=[],aiTermType='NATURAL_LANGUAGE';
+fetch('/api/ai/status').then(r=>r.ok?r.json():{enabled:false}).then(s=>{
+  aiEnabled=!!s.enabled;
+  document.getElementById('aidemo').classList.toggle('hidden',!s.demo);
+  document.getElementById('aimodel').textContent=s.demo?'Demo mode · sample output, no Gemini call'
+    :(s.model?('Google Gemini · '+s.model):'');
+}).catch(()=>{aiEnabled=false;});
+
+/** One outcome per term, combined across every scanned message. */
+function termOutcomes(d){
+  const byId=new Map();
+  (d.messageResults||[]).forEach(msg=>(msg.termResults||[]).forEach(t=>{
+    const key=t.termId||t.termDescription;
+    const o=byId.get(key)||{termDescription:t.termDescription,compilationStatus:t.compilationStatus,
+      compilationError:t.compilationError||null,matched:false,excludedByAndNot:false,anyMatch:false,matchCount:0};
+    const alertHits=(t.matches||[]).filter(m=>!m.inDisclaimer).length;
+    o.matched=o.matched||(alertHits>0&&!t.excludedByAndNot);
+    o.excludedByAndNot=o.excludedByAndNot||!!t.excludedByAndNot;
+    o.anyMatch=o.anyMatch||(t.matches||[]).length>0;
+    o.matchCount+=(t.matches||[]).length;
+    byId.set(key,o);
+  }));
+  return [...byId.values()].map(o=>({termDescription:o.termDescription,compilationStatus:o.compilationStatus,
+    compilationError:o.compilationError,matched:o.matched,excludedByAndNot:o.excludedByAndNot,
+    disclaimerOnly:o.anyMatch&&!o.matched&&!o.excludedByAndNot,matchCount:o.matchCount}));
+}
+
+async function requestAdvice(d){
+  const panel=document.getElementById('aip'),body=document.getElementById('aibody'),btn=document.getElementById('airefresh');
+  if(!aiEnabled||!d){panel.classList.add('hidden');return;}
+  const terms=termOutcomes(d);
+  if(!terms.length){panel.classList.add('hidden');return;}
+  const seq=++aiSeq;
+  aiTermType=(d.termType==='Regex')?'REGEX':'NATURAL_LANGUAGE';
+  panel.classList.remove('hidden');btn.disabled=true;
+  body.innerHTML='<div class="laiload"><span class="lspin"></span>Reviewing your lexicon terms\u2026</div>';
+  try{
+    const r=await fetch('/api/ai/term-advice',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({termType:aiTermType,terms,messagesScanned:d.totalMessages})});
+    const a=await r.json();
+    if(seq!==aiSeq)return; // a newer scan or a Clear happened meanwhile
+    if(!r.ok||a.status!=='SUCCESS'){body.innerHTML=`<p class="lerr">${eh(a.errorMessage||'AI suggestions are unavailable right now.')}</p>`;return;}
+    renderAdvice(a);
+  }catch(e){
+    if(seq===aiSeq)body.innerHTML=`<p class="lerr">AI suggestions are unavailable: ${eh(e.message)}</p>`;
+  }finally{if(seq===aiSeq)btn.disabled=false;}
+}
+
+function renderAdvice(a){
+  aiSuggestions=a.suggestions||[];
+  const labels={PASS:'✓ Compiles',FAILED:'✗ Does not compile',NOT_VERIFIED:'Not verified'};
+  const canAdd=tm==='text'&&termType===aiTermType;
+  const cards=aiSuggestions.map((s,i)=>`<div class="laic">
+      ${s.originalTerm?`<div class="laio" title="Original term">${eh(s.originalTerm)}</div>`:'<div class="laio new">New term</div>'}
+      <div class="lais">${eh(s.suggestedTerm)}</div>
+      <div class="lair">${eh(s.rationale)}</div>
+      <div class="laif">
+        <span class="laiv ${eh(s.verification)}" title="${eh(s.verificationNote||'')}">${labels[s.verification]||eh(s.verification)}</span>
+        <span>
+          <button class="laibtn" onclick="copySuggestion(${i},this)">Copy</button>
+          <button class="laibtn" onclick="addSuggestion(${i},this)" ${canAdd&&s.verification!=='FAILED'?'':'disabled'}
+            title="${canAdd?'Append to the Lexicon Terms box':'Available with Type Terms and the same request type'}">Add to terms</button>
+        </span>
+      </div>
+      ${s.verification==='FAILED'&&s.verificationNote?`<p class="lerr">${eh(s.verificationNote)}</p>`:''}
+    </div>`).join('');
+  const tips=(a.tips||[]).length?`<ul class="laitips">${a.tips.map(t=>`<li>${eh(t)}</li>`).join('')}</ul>`:'';
+  document.getElementById('aibody').innerHTML=
+    `<p class="laisum">${eh(a.summary)}</p>`+
+    (cards?`<div class="laigrid">${cards}</div>`:'<p class="lhint">No rewrites suggested for these terms.</p>')+
+    tips+
+    (a.demo
+      ? '<p class="laid"><b>Demo output.</b> No AI service was called. These suggestions come from simple built-in rewrite rules and example terms, to show how the panel looks. The compile result on each card is real. Configure a Gemini API key to get real AI suggestions.</p>'
+      : '<p class="laid">AI-generated. Review before use. Each suggestion was compiled first, and its result is shown on the card. Only your lexicon terms and their scan results were sent to Google Gemini. Message text and disclaimers were not.</p>');
+}
+
+function copySuggestion(i,btn){
+  const s=aiSuggestions[i];if(!s)return;
+  navigator.clipboard.writeText(s.suggestedTerm).then(()=>{btn.textContent='Copied';setTimeout(()=>btn.textContent='Copy',1500);})
+    .catch(()=>sb2('Could not copy to the clipboard.','wrn'));
+}
+function addSuggestion(i,btn){
+  const s=aiSuggestions[i];if(!s)return;
+  const ta=document.getElementById('ti');
+  const lines=ta.value.split(/\r?\n/).map(l=>l.trim());
+  if(!lines.includes(s.suggestedTerm)){ta.value=(ta.value.trim()?ta.value.replace(/\s+$/,'')+'\n':'')+s.suggestedTerm;}
+  btn.textContent='Added';btn.disabled=true;validateForm();
+}
+
 function clearAll(){
   ['ti','mi','rn','di'].forEach(i=>document.getElementById(i).value='');
   ['cf','mf','df'].forEach(i=>document.getElementById(i).value='');
@@ -427,6 +554,8 @@ function clearAll(){
   disclaimerEnabled=false;
   document.getElementById('dcBody').classList.add('hidden');
   lastScanResponse=null;
+  aiSeq++;
+  document.getElementById('aip').classList.add('hidden');
   document.getElementById('res').classList.add('hidden');
   document.getElementById('rbtn').classList.add('hidden');
   hb();setTM('text');setMM('text');setDM('text');

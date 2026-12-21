@@ -29,6 +29,14 @@ public class AppProperties {
 
     private final CompileService compileService = new CompileService();
     private final Scanner scanner = new Scanner();
+    private final Ai ai = new Ai();
+
+    /**
+     * Returns configuration for the optional AI term advisor (Google Gemini).
+     */
+    public Ai getAi() {
+        return ai;
+    }
 
     /**
      * Returns configuration for the upstream Lexicon Compile Service client.
@@ -106,6 +114,88 @@ public class AppProperties {
         public String getRiskDriverDefault() { return riskDriverDefault; }
         public void setRiskDriverDefault(String riskDriverDefault) {
             this.riskDriverDefault = riskDriverDefault;
+        }
+    }
+
+    /**
+     * Optional AI term advisor backed by Google Gemini. Off unless {@code enabled}
+     * is true AND an API key is configured. Only lexicon terms and their scan
+     * outcomes are sent to the model, never message text or disclaimers.
+     */
+    public static class Ai {
+
+        private boolean enabled = false;
+        private String apiKey = "";
+        private String baseUrl = "https://generativelanguage.googleapis.com/v1beta";
+        private String model = "gemini-2.5-flash";
+        private Duration connectTimeout = Duration.ofSeconds(5);
+        private Duration readTimeout = Duration.ofSeconds(45);
+        private double temperature = 0.2;
+        private int maxTermsInPrompt = 40;
+        private int maxTermLength = 400;
+        private int maxSuggestions = 3;
+        private boolean verifySuggestions = true;
+
+        /** Master switch. The advisor is only active when this is true and {@link #apiKey} is set. */
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean enabled) { this.enabled = enabled; }
+
+        /** Gemini API key. Supply via the {@code GEMINI_API_KEY} environment variable, never in source. */
+        public String getApiKey() { return apiKey; }
+        public void setApiKey(String apiKey) { this.apiKey = apiKey; }
+
+        /** Gemini REST base URL, up to and including the API version. */
+        public String getBaseUrl() { return baseUrl; }
+        public void setBaseUrl(String baseUrl) { this.baseUrl = baseUrl; }
+
+        /** Gemini model id, e.g. {@code gemini-2.5-flash}. */
+        public String getModel() { return model; }
+        public void setModel(String model) { this.model = model; }
+
+        public Duration getConnectTimeout() { return connectTimeout; }
+        public void setConnectTimeout(Duration connectTimeout) { this.connectTimeout = connectTimeout; }
+
+        public Duration getReadTimeout() { return readTimeout; }
+        public void setReadTimeout(Duration readTimeout) { this.readTimeout = readTimeout; }
+
+        /** Sampling temperature; low keeps suggestions close to the documented syntax. */
+        public double getTemperature() { return temperature; }
+        public void setTemperature(double temperature) { this.temperature = temperature; }
+
+        /** Most terms sent in one prompt; failed and non-matching terms are sent first. */
+        public int getMaxTermsInPrompt() { return maxTermsInPrompt; }
+        public void setMaxTermsInPrompt(int maxTermsInPrompt) { this.maxTermsInPrompt = maxTermsInPrompt; }
+
+        /** Longer term descriptions and error texts are truncated to this many characters. */
+        public int getMaxTermLength() { return maxTermLength; }
+        public void setMaxTermLength(int maxTermLength) { this.maxTermLength = maxTermLength; }
+
+        /** Most suggestions returned to the UI. */
+        public int getMaxSuggestions() { return maxSuggestions; }
+        public void setMaxSuggestions(int maxSuggestions) { this.maxSuggestions = maxSuggestions; }
+
+        /** When true, every suggested term is compiled (Compile Service or Hyperscan) before it is shown. */
+        public boolean isVerifySuggestions() { return verifySuggestions; }
+        public void setVerifySuggestions(boolean verifySuggestions) { this.verifySuggestions = verifySuggestions; }
+
+        /** True when the advisor can actually be called. */
+        public boolean isActive() {
+            return enabled && apiKey != null && !apiKey.isBlank();
+        }
+
+        private boolean demoMode = false;
+
+        /**
+         * When true and Gemini is not active (disabled or no API key), the advisor returns
+         * locally generated SAMPLE advice, labelled as demo, so the UI can be shown without
+         * an LLM call. A real Gemini configuration always takes precedence.
+         */
+        public boolean isDemoMode() { return demoMode; }
+        public void setDemoMode(boolean demoMode) { this.demoMode = demoMode; }
+
+        /** True when the advisor will answer with demo output instead of calling Gemini. */
+        public boolean isDemo() {
+            return !isActive() && demoMode;
         }
     }
 }

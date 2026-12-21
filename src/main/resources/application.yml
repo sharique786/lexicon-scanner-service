@@ -68,6 +68,23 @@ lexicon:
     fallback-to-java-regex: true            # transparent fallback when HS scan fails
     risk-driver-default: Compliance Scan
 
+  # Optional AI term advisor (Google Gemini). Off by default; needs LEXICON_AI_ENABLED=true AND GEMINI_API_KEY.
+  # Only lexicon terms and their scan outcomes are sent to Gemini, never message text or disclaimers.
+  ai:
+    enabled: ${LEXICON_AI_ENABLED:false}
+    api-key: ${GEMINI_API_KEY:}
+    base-url: https://generativelanguage.googleapis.com/v1beta
+    model: ${LEXICON_AI_MODEL:gemini-2.5-flash}
+    connect-timeout: PT5S
+    read-timeout: PT45S
+    temperature: 0.2
+    max-terms-in-prompt: 40
+    max-term-length: 400
+    max-suggestions: 3
+    verify-suggestions: true                # compile every suggestion before showing it
+    # No Gemini key configured? Show labelled SAMPLE advice built locally, so the AI panel can be demoed.
+    demo-mode: ${LEXICON_AI_DEMO:true}
+
 # ══════════════════════════════════════════════════════════════════
 # Docker profile — used when running in Docker / docker-compose
 # activate with: SPRING_PROFILES_ACTIVE=docker
@@ -103,3 +120,5 @@ lexicon:
     read-timeout: PT60S
   scanner:
     fallback-to-java-regex: false   # production: fail fast if Hyperscan breaks
+  ai:
+    demo-mode: ${LEXICON_AI_DEMO:false}   # production: never show sample AI output
